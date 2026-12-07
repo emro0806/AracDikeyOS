@@ -24,18 +24,78 @@ jobs:
           curl -fsSL -o /tmp/sdk92.tbz2 https://github.com/Sn0wCooder/theos-sdks/raw/master/iPhoneOS9.2.sdk.tbz2
           tar -xjf /tmp/sdk92.tbz2 -C "$THEOS/sdks/"
 
-      - name: Compile 32-bit Native App (.deb & .ipa)
+      - name: Compile & Build Complete Signed .deb (v1.1)
         run: |
-          make package FINALPACKAGE=1 TARGET=iphone:clang:9.2:9.0 AracDikeyOS_CFLAGS="-fobjc-arc -mno-thumb"
-          APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)
-          mkdir -p Payload
-          cp -r "$APP_DIR" Payload/
-          zip -r AracDikeyOS.ipa Payload
+          make FINALPACKAGE=1 TARGET=iphone:clang:9.2:9.0 AracDikeyOS_CFLAGS="-fobjc-arc -mno-thumb"
+          BIN=$(find .theos/obj -name "AracDikeyOS" -type f | head -n 1)
+          LDID=$(find "$THEOS" -name "ldid" -type f | head -n 1)
+          mkdir -p pkg/DEBIAN pkg/Applications/AracDikeyOS.app
+          cp "$BIN" pkg/Applications/AracDikeyOS.app/AracDikeyOS
+          chmod 755 pkg/Applications/AracDikeyOS.app/AracDikeyOS
+          "$LDID" -S pkg/Applications/AracDikeyOS.app/AracDikeyOS
+          cp Resources/map.html pkg/Applications/AracDikeyOS.app/map.html
 
-      - name: Upload .ipa and .deb Artifacts
+          cat << 'PLIST' > pkg/Applications/AracDikeyOS.app/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>tr</string>
+            <key>CFBundleDisplayName</key><string>Araç OS</string>
+            <key>CFBundleExecutable</key><string>AracDikeyOS</string>
+            <key>CFBundleIdentifier</key><string>com.aracos.aracdikeyos</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>AracDikeyOS</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1.1</string>
+            <key>CFBundleVersion</key><string>2</string>
+            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+            <key>MinimumOSVersion</key><string>9.0</string>
+            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>UIStatusBarHidden</key><true/>
+            <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+            <key>NSLocationWhenInUseUsageDescription</key><string>Anlik hiz ve harita takibi icin GPS kullanilir.</string>
+            <key>LSApplicationQueriesSchemes</key>
+            <array>
+              <string>comgooglemaps</string>
+              <string>youtube</string>
+              <string>vlc</string>
+              <string>music</string>
+            </array>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+
+          cat << 'CTRL' > pkg/DEBIAN/control
+          Package: com.aracos.aracdikeyos
+          Name: AracDikeyOS
+          Version: 1.1.0
+          Architecture: iphoneos-arm
+          Description: iPad mini 1 (iOS 9.3.6) dikey CarPlay arac multimedya uygulamasi.
+          Maintainer: AracOS
+          Author: AracOS
+          Section: Utilities
+          CTRL
+
+          cat << 'POST' > pkg/DEBIAN/postinst
+          #!/bin/sh
+          su mobile -c /usr/bin/uicache || true
+          exit 0
+          POST
+          chmod 755 pkg/DEBIAN/postinst
+
+          dpkg-deb -Zgzip -b pkg AracDikeyOS_v1.1.deb
+
+      - name: Upload v1.1 .deb Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AracDikeyOS-iOS9-armv7
-          path: |
-            AracDikeyOS.ipa
-            packages/*.deb
+          name: AracDikeyOS-v1.1-deb
+          path: AracDikeyOS_v1.1.deb

@@ -6,14 +6,22 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Theos & iOS 9.3 SDK
-        uses: beerpiss/theos-action@v1
+      - name: Install Official Theos & iOS 9.3 SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bash curl sudo git zip fakeroot build-essential xz-utils
+          yes | bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
+          curl -fsSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
+          mkdir -p ~/theos/sdks
+          cp -r /tmp/sdks-master/iPhoneOS9.3.sdk ~/theos/sdks/
 
       - name: Compile 32-bit Native App (.deb & .ipa)
+        env:
+          THEOS: /home/runner/theos
         run: |
           make package FINALPACKAGE=1
           APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)

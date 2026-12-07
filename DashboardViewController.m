@@ -7,12 +7,14 @@ static UIColor *ColorHex(NSUInteger rgb) {
                            alpha:1.0];
 }
 
-@interface DashboardViewController ()
+@interface DashboardViewController () <UITextFieldDelegate>
 @property (strong, nonatomic) CLLocationManager *locationManager;
 @property (strong, nonatomic) UILabel *clockLabel;
 @property (strong, nonatomic) UILabel *speedLabel;
 @property (strong, nonatomic) UILabel *batteryLabel;
 @property (strong, nonatomic) UIWebView *mapWebView;
+@property (strong, nonatomic) UITextField *mapSearchField;
+@property (strong, nonatomic) UITextField *ytSearchField;
 @property (strong, nonatomic) UIScrollView *mediaScrollView;
 @property (strong, nonatomic) UIPageControl *pageControl;
 @property (strong, nonatomic) UIButton *tabYT;
@@ -26,13 +28,8 @@ static UIColor *ColorHex(NSUInteger rgb) {
 
 @implementation DashboardViewController
 
-- (BOOL)prefersStatusBarHidden {
-    return YES;
-}
-
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskPortrait;
-}
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -44,11 +41,38 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [self startGPS];
     [self refreshNowPlaying];
 
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
+    tap.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:tap];
+
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(refreshNowPlaying)
                                                  name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification
                                                object:nil];
     [[MPMusicPlayerController systemMusicPlayer] beginGeneratingPlaybackNotifications];
+}
+
+- (void)dismissKeyboard {
+    [self.view endEditing:YES];
+}
+
+- (UITextField *)makeSearchFieldWithFrame:(CGRect)frame placeholder:(NSString *)ph tag:(NSInteger)tag {
+    UITextField *tf = [[UITextField alloc] initWithFrame:frame];
+    tf.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.92];
+    tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont systemFontOfSize:14];
+    tf.layer.cornerRadius = 11;
+    tf.layer.borderColor = ColorHex(0x334155).CGColor;
+    tf.layer.borderWidth = 1.0;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.returnKeyType = UIReturnKeySearch;
+    tf.delegate = self;
+    tf.tag = tag;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:ph
+                                                               attributes:@{NSForegroundColorAttributeName: ColorHex(0x94A3B8)}];
+    return tf;
 }
 
 - (void)buildLayout {
@@ -140,7 +164,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     /* 2. RIGHT MAIN AREA (TOP MAP + BOTTOM SWIPEABLE MEDIA) */
     CGFloat rightX = stripW + 12.0;
     CGFloat rightW = W - stripW - 24.0;
-    CGFloat topH = (H - 36.0) * 0.57;
+    CGFloat topH = (H - 36.0) * 0.55;
     CGFloat botY = 12.0 + topH + 12.0;
     CGFloat botH = H - botY - 12.0;
 
@@ -159,23 +183,50 @@ static UIColor *ColorHex(NSUInteger rgb) {
     }
     [mapCard addSubview:self.mapWebView];
 
+    /* Google Maps Search Bar */
+    self.mapSearchField = [self makeSearchFieldWithFrame:CGRectMake(12, 12, rightW - 104, 40)
+                                             placeholder:@"Nereye gidelim? (Klavyeden sesli söyle)"
+                                                     tag:1];
+    [mapCard addSubview:self.mapSearchField];
+
+    UIButton *goBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    goBtn.frame = CGRectMake(rightW - 84, 12, 72, 40);
+    goBtn.backgroundColor = ColorHex(0x2563EB);
+    goBtn.layer.cornerRadius = 11;
+    [goBtn setTitle:@"GİT" forState:UIControlStateNormal];
+    [goBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    goBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [goBtn addTarget:self action:@selector(searchGoogleMaps) forControlEvents:UIControlEventTouchUpInside];
+    [mapCard addSubview:goBtn];
+
+    /* Quick Map Shortcuts at bottom of Map Card */
+    UIButton *gasBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    gasBtn.frame = CGRectMake(12, topH - 46, 110, 34);
+    gasBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.88];
+    gasBtn.layer.cornerRadius = 10;
+    [gasBtn setTitle:@"Benzinlik" forState:UIControlStateNormal];
+    [gasBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    gasBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    [gasBtn addTarget:self action:@selector(searchGasStation) forControlEvents:UIControlEventTouchUpInside];
+    [mapCard addSubview:gasBtn];
+
     UIButton *gmapsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    gmapsBtn.frame = CGRectMake(12, 12, 165, 36);
+    gmapsBtn.frame = CGRectMake(130, topH - 46, 130, 34);
     gmapsBtn.backgroundColor = ColorHex(0x1D4ED8);
-    gmapsBtn.layer.cornerRadius = 12;
-    [gmapsBtn setTitle:@"Google Maps'te Aç" forState:UIControlStateNormal];
+    gmapsBtn.layer.cornerRadius = 10;
+    [gmapsBtn setTitle:@"Google Maps Aç" forState:UIControlStateNormal];
     [gmapsBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    gmapsBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    gmapsBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
     [gmapsBtn addTarget:self action:@selector(openGoogleMaps) forControlEvents:UIControlEventTouchUpInside];
     [mapCard addSubview:gmapsBtn];
 
     UIButton *styleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    styleBtn.frame = CGRectMake(rightW - 102, 12, 90, 36);
-    styleBtn.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.85];
-    styleBtn.layer.cornerRadius = 12;
+    styleBtn.frame = CGRectMake(rightW - 88, topH - 46, 76, 34);
+    styleBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.88];
+    styleBtn.layer.cornerRadius = 10;
     [styleBtn setTitle:@"Tema" forState:UIControlStateNormal];
     [styleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    styleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    styleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
     [styleBtn addTarget:self action:@selector(toggleMapStyle) forControlEvents:UIControlEventTouchUpInside];
     [mapCard addSubview:styleBtn];
 
@@ -207,8 +258,8 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [self.tabVLC addTarget:self action:@selector(selectVLCSlide) forControlEvents:UIControlEventTouchUpInside];
     [mediaCard addSubview:self.tabVLC];
 
-    CGFloat scrollY = 56.0;
-    CGFloat scrollH = botH - 84.0;
+    CGFloat scrollY = 54.0;
+    CGFloat scrollH = botH - 80.0;
     self.mediaScrollView = [[UIScrollView alloc] initWithFrame:CGRectMake(0, scrollY, rightW, scrollH)];
     self.mediaScrollView.pagingEnabled = YES;
     self.mediaScrollView.showsHorizontalScrollIndicator = NO;
@@ -216,81 +267,96 @@ static UIColor *ColorHex(NSUInteger rgb) {
     self.mediaScrollView.contentSize = CGSizeMake(rightW * 2, scrollH);
     [mediaCard addSubview:self.mediaScrollView];
 
-    /* Slide 0: YouTube Cover & System Media Controls */
+    /* Slide 0: YouTube Search + Cover + Media Controls */
     UIView *ytSlide = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rightW, scrollH)];
     [self.mediaScrollView addSubview:ytSlide];
 
-    self.ytCoverView = [[UIImageView alloc] initWithFrame:CGRectMake(16, 10, 132, 132)];
+    self.ytSearchField = [self makeSearchFieldWithFrame:CGRectMake(14, 4, rightW - 104, 38)
+                                            placeholder:@"YouTube'da şarkı ara (sesli/yazılı)..."
+                                                    tag:2];
+    [ytSlide addSubview:self.ytSearchField];
+
+    UIButton *ytGo = [UIButton buttonWithType:UIButtonTypeSystem];
+    ytGo.frame = CGRectMake(rightW - 82, 4, 68, 38);
+    ytGo.backgroundColor = ColorHex(0xDC2626);
+    ytGo.layer.cornerRadius = 10;
+    [ytGo setTitle:@"ARA" forState:UIControlStateNormal];
+    [ytGo setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    ytGo.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [ytGo addTarget:self action:@selector(searchYouTube) forControlEvents:UIControlEventTouchUpInside];
+    [ytSlide addSubview:ytGo];
+
+    self.ytCoverView = [[UIImageView alloc] initWithFrame:CGRectMake(14, 54, 110, 110)];
     self.ytCoverView.backgroundColor = ColorHex(0x991B1B);
-    self.ytCoverView.layer.cornerRadius = 18;
+    self.ytCoverView.layer.cornerRadius = 16;
     self.ytCoverView.clipsToBounds = YES;
     self.ytCoverView.contentMode = UIViewContentModeScaleAspectFill;
     [ytSlide addSubview:self.ytCoverView];
 
-    self.ytTrackLabel = [[UILabel alloc] initWithFrame:CGRectMake(164, 18, rightW - 180, 30)];
+    self.ytTrackLabel = [[UILabel alloc] initWithFrame:CGRectMake(138, 60, rightW - 152, 28)];
     self.ytTrackLabel.textColor = [UIColor whiteColor];
-    self.ytTrackLabel.font = [UIFont boldSystemFontOfSize:22];
+    self.ytTrackLabel.font = [UIFont boldSystemFontOfSize:20];
     self.ytTrackLabel.text = @"YouTube Hazır";
     [ytSlide addSubview:self.ytTrackLabel];
 
-    self.ytArtistLabel = [[UILabel alloc] initWithFrame:CGRectMake(164, 52, rightW - 180, 22)];
+    self.ytArtistLabel = [[UILabel alloc] initWithFrame:CGRectMake(138, 90, rightW - 152, 20)];
     self.ytArtistLabel.textColor = ColorHex(0x94A3B8);
-    self.ytArtistLabel.font = [UIFont systemFontOfSize:14];
-    self.ytArtistLabel.text = @"Kapak Görünümü • Medya Kontrolü";
+    self.ytArtistLabel.font = [UIFont systemFontOfSize:13];
+    self.ytArtistLabel.text = @"Yukarıdan şarkı arat veya YouTube'u aç";
     [ytSlide addSubview:self.ytArtistLabel];
 
     UIButton *openYT = [UIButton buttonWithType:UIButtonTypeSystem];
-    openYT.frame = CGRectMake(164, 92, 190, 40);
+    openYT.frame = CGRectMake(138, 122, 165, 36);
     openYT.backgroundColor = ColorHex(0x1E293B);
-    openYT.layer.cornerRadius = 12;
+    openYT.layer.cornerRadius = 10;
     [openYT setTitle:@"YouTube'u Aç" forState:UIControlStateNormal];
     [openYT setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    openYT.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    openYT.titleLabel.font = [UIFont boldSystemFontOfSize:13];
     [openYT addTarget:self action:@selector(openYouTube) forControlEvents:UIControlEventTouchUpInside];
     [ytSlide addSubview:openYT];
 
-    [self addPlaybackControlsToView:ytSlide width:rightW y:(scrollH - 64) accent:ColorHex(0xDC2626)];
+    [self addPlaybackControlsToView:ytSlide width:rightW y:(scrollH - 60) accent:ColorHex(0xDC2626)];
 
     /* Slide 1: VLC Offline Media */
     UIView *vlcSlide = [[UIView alloc] initWithFrame:CGRectMake(rightW, 0, rightW, scrollH)];
     [self.mediaScrollView addSubview:vlcSlide];
 
-    UIView *vlcCover = [[UIView alloc] initWithFrame:CGRectMake(16, 10, 132, 132)];
+    UIView *vlcCover = [[UIView alloc] initWithFrame:CGRectMake(16, 20, 124, 124)];
     vlcCover.backgroundColor = ColorHex(0xEA580C);
     vlcCover.layer.cornerRadius = 18;
     UILabel *vlcIcon = [[UILabel alloc] initWithFrame:vlcCover.bounds];
     vlcIcon.text = @"VLC";
     vlcIcon.textColor = [UIColor whiteColor];
-    vlcIcon.font = [UIFont boldSystemFontOfSize:32];
+    vlcIcon.font = [UIFont boldSystemFontOfSize:30];
     vlcIcon.textAlignment = NSTextAlignmentCenter;
     [vlcCover addSubview:vlcIcon];
     [vlcSlide addSubview:vlcCover];
 
-    UILabel *vlcTitle = [[UILabel alloc] initWithFrame:CGRectMake(164, 18, rightW - 180, 30)];
+    UILabel *vlcTitle = [[UILabel alloc] initWithFrame:CGRectMake(156, 26, rightW - 170, 28)];
     vlcTitle.textColor = [UIColor whiteColor];
-    vlcTitle.font = [UIFont boldSystemFontOfSize:22];
-    vlcTitle.text = @"VLC Çevrimdışı";
+    vlcTitle.font = [UIFont boldSystemFontOfSize:21];
+    vlcTitle.text = @"VLC & Yerel Müzik";
     [vlcSlide addSubview:vlcTitle];
 
-    UILabel *vlcSub = [[UILabel alloc] initWithFrame:CGRectMake(164, 52, rightW - 180, 22)];
+    UILabel *vlcSub = [[UILabel alloc] initWithFrame:CGRectMake(156, 58, rightW - 170, 20)];
     vlcSub.textColor = ColorHex(0x94A3B8);
-    vlcSub.font = [UIFont systemFontOfSize:14];
-    vlcSub.text = @"64 GB Yerel MP3 / Video Arşivi";
+    vlcSub.font = [UIFont systemFontOfSize:13];
+    vlcSub.text = @"64 GB Çevrimdışı MP3 / Video";
     [vlcSlide addSubview:vlcSub];
 
     UIButton *openVLC = [UIButton buttonWithType:UIButtonTypeSystem];
-    openVLC.frame = CGRectMake(164, 92, 190, 40);
-    openVLC.backgroundColor = ColorHex(0x1E293B);
-    openVLC.layer.cornerRadius = 12;
+    openVLC.frame = CGRectMake(156, 94, 150, 38);
+    openVLC.backgroundColor = ColorHex(0xEA580C);
+    openVLC.layer.cornerRadius = 10;
     [openVLC setTitle:@"VLC'yi Aç" forState:UIControlStateNormal];
     [openVLC setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    openVLC.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    openVLC.titleLabel.font = [UIFont boldSystemFontOfSize:13];
     [openVLC addTarget:self action:@selector(openVLC) forControlEvents:UIControlEventTouchUpInside];
     [vlcSlide addSubview:openVLC];
 
-    [self addPlaybackControlsToView:vlcSlide width:rightW y:(scrollH - 64) accent:ColorHex(0xEA580C)];
+    [self addPlaybackControlsToView:vlcSlide width:rightW y:(scrollH - 60) accent:ColorHex(0xEA580C)];
 
-    self.pageControl = [[UIPageControl alloc] initWithFrame:CGRectMake(0, botH - 26, rightW, 20)];
+    self.pageControl = [[UIPageControl alloc] initWithFrame:CGRectMake(0, botH - 24, rightW, 18)];
     self.pageControl.numberOfPages = 2;
     self.pageControl.currentPage = 0;
     [mediaCard addSubview:self.pageControl];
@@ -320,40 +386,76 @@ static UIColor *ColorHex(NSUInteger rgb) {
 }
 
 - (void)addPlaybackControlsToView:(UIView *)parent width:(CGFloat)w y:(CGFloat)y accent:(UIColor *)accent {
-    CGFloat pad = 16.0;
-    CGFloat gap = 12.0;
+    CGFloat pad = 14.0;
+    CGFloat gap = 10.0;
     CGFloat sideW = (w - pad * 2 - gap * 2) * 0.28;
     CGFloat playW = (w - pad * 2 - gap * 2) * 0.44;
 
     UIButton *prev = [UIButton buttonWithType:UIButtonTypeSystem];
-    prev.frame = CGRectMake(pad, y, sideW, 54);
+    prev.frame = CGRectMake(pad, y, sideW, 50);
     prev.backgroundColor = ColorHex(0x1A2232);
-    prev.layer.cornerRadius = 14;
+    prev.layer.cornerRadius = 13;
     [prev setTitle:@"◄◄" forState:UIControlStateNormal];
     [prev setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    prev.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+    prev.titleLabel.font = [UIFont boldSystemFontOfSize:17];
     [prev addTarget:self action:@selector(mediaPrev) forControlEvents:UIControlEventTouchUpInside];
     [parent addSubview:prev];
 
     UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
-    play.frame = CGRectMake(pad + sideW + gap, y, playW, 54);
+    play.frame = CGRectMake(pad + sideW + gap, y, playW, 50);
     play.backgroundColor = accent;
-    play.layer.cornerRadius = 14;
+    play.layer.cornerRadius = 13;
     [play setTitle:@"OYNAT / DURAKLAT" forState:UIControlStateNormal];
     [play setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    play.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    play.titleLabel.font = [UIFont boldSystemFontOfSize:14];
     [play addTarget:self action:@selector(mediaTogglePlay) forControlEvents:UIControlEventTouchUpInside];
     [parent addSubview:play];
 
     UIButton *next = [UIButton buttonWithType:UIButtonTypeSystem];
-    next.frame = CGRectMake(pad + sideW + gap + playW + gap, y, sideW, 54);
+    next.frame = CGRectMake(pad + sideW + gap + playW + gap, y, sideW, 50);
     next.backgroundColor = ColorHex(0x1A2232);
-    next.layer.cornerRadius = 14;
+    next.layer.cornerRadius = 13;
     [next setTitle:@"►►" forState:UIControlStateNormal];
     [next setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    next.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+    next.titleLabel.font = [UIFont boldSystemFontOfSize:17];
     [next addTarget:self action:@selector(mediaNext) forControlEvents:UIControlEventTouchUpInside];
     [parent addSubview:next];
+}
+
+/* Search Actions -> Direct Google Maps & YouTube Launch */
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    if (textField.tag == 1) [self searchGoogleMaps];
+    else if (textField.tag == 2) [self searchYouTube];
+    return YES;
+}
+
+- (void)searchGoogleMaps {
+    [self.view endEditing:YES];
+    NSString *q = [self.mapSearchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (q.length == 0) {
+        [self openGoogleMaps];
+        return;
+    }
+    NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *urlStr = [NSString stringWithFormat:@"comgooglemaps://?daddr=%@&directionsmode=driving", enc];
+    [self openScheme:urlStr];
+}
+
+- (void)searchGasStation {
+    [self openScheme:@"comgooglemaps://?q=benzin+istasyonu"];
+}
+
+- (void)searchYouTube {
+    [self.view endEditing:YES];
+    NSString *q = [self.ytSearchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (q.length == 0) {
+        [self openYouTube];
+        return;
+    }
+    NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *urlStr = [NSString stringWithFormat:@"youtube://www.youtube.com/results?search_query=%@", enc];
+    [self openScheme:urlStr];
 }
 
 /* Timers & GPS */
@@ -398,9 +500,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
         self.ytTrackLabel.text = item.title ?: @"Çalan Parça";
         self.ytArtistLabel.text = item.artist ?: @"Medya";
         MPMediaItemArtwork *art = item.artwork;
-        if (art) {
-            self.ytCoverView.image = [art imageWithSize:CGSizeMake(132, 132)];
-        }
+        if (art) self.ytCoverView.image = [art imageWithSize:CGSizeMake(110, 110)];
     }
 }
 
@@ -431,7 +531,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
 
 - (void)openScheme:(NSString *)scheme {
     NSURL *u = [NSURL URLWithString:scheme];
-    if ([[UIApplication sharedApplication] canOpenURL:u]) {
+    if (u && [[UIApplication sharedApplication] canOpenURL:u]) {
         [[UIApplication sharedApplication] openURL:u];
     }
 }

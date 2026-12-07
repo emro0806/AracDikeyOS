@@ -6,22 +6,22 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     env:
       THEOS: /home/runner/theos
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Official Theos & iOS 9.3 SDK
+      - name: Install Theos, Linux Toolchain & iOS 9.3 SDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y bash curl sudo git zip fakeroot build-essential xz-utils
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" <<< "" || true
-          if [ ! -f "$THEOS/makefiles/common.mk" ]; then
-            git clone --recursive https://github.com/theos/theos.git "$THEOS"
-          fi
+          sudo apt-get install -y build-essential fakeroot git zip curl xz-utils libtinfo5
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          curl -fsSL -o /tmp/tc.tar.lzma https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma
+          mkdir -p /tmp/tc "$THEOS/toolchain/linux/iphone" "$THEOS/sdks"
+          tar --lzma -xf /tmp/tc.tar.lzma -C /tmp/tc
+          mv /tmp/tc/ios-arm64e-clang-toolchain/* "$THEOS/toolchain/linux/iphone/"
           curl -fsSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
-          mkdir -p "$THEOS/sdks"
           cp -r /tmp/sdks-master/iPhoneOS9.3.sdk "$THEOS/sdks/"
 
       - name: Compile 32-bit Native App (.deb & .ipa)

@@ -27,7 +27,7 @@ jobs:
       - name: Compile & Build Complete Signed .deb (v1.1)
         run: |
           make FINALPACKAGE=1 TARGET=iphone:clang:9.2:9.0 AracDikeyOS_CFLAGS="-fobjc-arc -mno-thumb"
-          BIN=$(find .theos/obj -name "AracDikeyOS" -type f | head -n 1)
+          BIN=$(find .theos/obj -path "*AracDikeyOS.app/AracDikeyOS" -type f | head -n 1)
           LDID=$(find "$THEOS" -name "ldid" -type f | head -n 1)
           mkdir -p pkg/DEBIAN pkg/Applications/AracDikeyOS.app
           cp "$BIN" pkg/Applications/AracDikeyOS.app/AracDikeyOS

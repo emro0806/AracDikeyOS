@@ -22,11 +22,11 @@ jobs:
           tar --lzma -xf /tmp/tc.tar.lzma -C /tmp/tc
           mv /tmp/tc/ios-arm64e-clang-toolchain/* "$THEOS/toolchain/linux/iphone/"
           curl -fsSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
-          cp -r /tmp/sdks-master/iPhoneOS9.3.sdk "$THEOS/sdks/"
+          cp -r /tmp/sdks-master/iPhoneOS10.3.sdk "$THEOS/sdks/"
 
       - name: Compile 32-bit Native App (.deb & .ipa)
         run: |
-          make package FINALPACKAGE=1
+          make package FINALPACKAGE=1 TARGET=iphone:clang:10.3:9.0
           APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)
           mkdir -p Payload
           cp -r "$APP_DIR" Payload/

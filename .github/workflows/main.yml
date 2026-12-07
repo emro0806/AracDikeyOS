@@ -12,26 +12,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Theos, Linux Toolchain & iOS 9.3 SDK
+      - name: Install Theos, Linux Toolchain & iOS 9.2 Device SDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential fakeroot git zip curl xz-utils libtinfo5
+          sudo apt-get install -y build-essential fakeroot git zip curl xz-utils bzip2 libtinfo5
           git clone --recursive https://github.com/theos/theos.git "$THEOS"
           curl -fsSL -o /tmp/tc.tar.lzma https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma
           mkdir -p /tmp/tc "$THEOS/toolchain/linux/iphone" "$THEOS/sdks"
           tar --lzma -xf /tmp/tc.tar.lzma -C /tmp/tc
           mv /tmp/tc/ios-arm64e-clang-toolchain/* "$THEOS/toolchain/linux/iphone/"
-          curl -fsSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
-          cp -r /tmp/sdks-master/iPhoneOS10.3.sdk "$THEOS/sdks/"
+          curl -fsSL -o /tmp/sdk92.tbz2 https://github.com/Sn0wCooder/theos-sdks/raw/master/iPhoneOS9.2.sdk.tbz2
+          tar -xjf /tmp/sdk92.tbz2 -C "$THEOS/sdks/"
 
       - name: Compile 32-bit Native App (.deb & .ipa)
         run: |
-          make package FINALPACKAGE=1 TARGET=iphone:clang:10.3:9.0 AracDikeyOS_LDFLAGS="-Wl,-U,_objc_msgSend_stret"
+          make package FINALPACKAGE=1 TARGET=iphone:clang:9.2:9.0 AracDikeyOS_CFLAGS="-fobjc-arc -mno-thumb"
           APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)
           mkdir -p Payload
           cp -r "$APP_DIR" Payload/
           zip -r AracDikeyOS.ipa Payload
-          
+
       - name: Upload .ipa and .deb Artifacts
         uses: actions/upload-artifact@v4
         with:

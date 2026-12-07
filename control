@@ -1,0 +1,8 @@
+Package: com.aracos.aracdikeyos
+Name: AracDikeyOS
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: iPad mini 1 (iOS 9.3.6) icin dikey CarPlay tarzi yerlesik arac multimedya uygulamasi.
+Maintainer: AracOS
+Author: AracOS
+Section: Utilities

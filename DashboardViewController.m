@@ -1,4 +1,9 @@
 #import "DashboardViewController.h"
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+#import <ifaddrs.h>
+#import <unistd.h>
 
 static UIColor *ColorHex(NSUInteger rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
@@ -9,8 +14,14 @@ static UIColor *ColorHex(NSUInteger rgb) {
 
 @interface DashboardViewController () <UITextFieldDelegate>
 @property (strong, nonatomic) CLLocationManager *locationManager;
+@property (strong, nonatomic) CLLocation *lastLocation;
+@property (assign, nonatomic) double tripKm;
+@property (assign, nonatomic) NSInteger speedLimit;
 @property (strong, nonatomic) UILabel *clockLabel;
+@property (strong, nonatomic) UIView *speedBox;
 @property (strong, nonatomic) UILabel *speedLabel;
+@property (strong, nonatomic) UILabel *limitLabel;
+@property (strong, nonatomic) UILabel *tripLabel;
 @property (strong, nonatomic) UILabel *batteryLabel;
 @property (strong, nonatomic) UIWebView *mapWebView;
 @property (strong, nonatomic) UITextField *mapSearchField;
@@ -23,7 +34,12 @@ static UIColor *ColorHex(NSUInteger rgb) {
 @property (strong, nonatomic) UILabel *ytArtistLabel;
 @property (strong, nonatomic) UIImageView *ytCoverView;
 @property (strong, nonatomic) UIView *drawerOverlay;
+@property (strong, nonatomic) UIView *notifBanner;
+@property (strong, nonatomic) UILabel *notifTitleLabel;
+@property (strong, nonatomic) UILabel *notifBodyLabel;
+@property (strong, nonatomic) MPVolumeView *hiddenVolumeView;
 @property (assign, nonatomic) BOOL isDimmed;
+@property (assign, nonatomic) BOOL isNightMap;
 @end
 
 @implementation DashboardViewController
@@ -36,24 +52,57 @@ static UIColor *ColorHex(NSUInteger rgb) {
     self.view.backgroundColor = ColorHex(0x0B0E14);
     [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
 
+    NSInteger savedLim = [[NSUserDefaults standardUserDefaults] integerForKey:@"arac_speed_limit"];
+    self.speedLimit = (savedLim > 0) ? savedLim : 90;
+
     [self buildLayout];
+    [self applyAutoDayNight];
     [self startClockAndBattery];
     [self startGPS];
     [self refreshNowPlaying];
+    [self startAndroidNotificationServer];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
     tap.cancelsTouchesInView = NO;
     [self.view addGestureRecognizer:tap];
 
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(refreshNowPlaying)
-                                                 name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification
-                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshNowPlaying)
+                                                 name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillShow:)
+                                                 name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification object:nil];
     [[MPMusicPlayerController systemMusicPlayer] beginGeneratingPlaybackNotifications];
 }
 
-- (void)dismissKeyboard {
-    [self.view endEditing:YES];
+- (void)dismissKeyboard { [self.view endEditing:YES]; }
+
+- (void)keyboardWillShow:(NSNotification *)n {
+    if ([self.ytSearchField isFirstResponder]) {
+        [UIView animateWithDuration:0.25 animations:^{
+            self.view.frame = CGRectMake(0, -240, self.view.bounds.size.width, self.view.bounds.size.height);
+        }];
+    }
+}
+
+- (void)keyboardWillHide:(NSNotification *)n {
+    [UIView animateWithDuration:0.25 animations:^{
+        self.view.frame = [[UIScreen mainScreen] bounds];
+    }];
+}
+
+- (void)applyAutoDayNight {
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    NSInteger hour = [cal component:NSCalendarUnitHour fromDate:[NSDate date]];
+    BOOL night = (hour >= 19 || hour < 7);
+    self.isNightMap = night;
+    self.isDimmed = night;
+    [UIScreen mainScreen].brightness = night ? 0.35 : 0.85;
+    if (!night) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self.mapWebView stringByEvaluatingJavaScriptFromString:@"window.toggleMapTheme();"];
+        });
+    }
 }
 
 - (UITextField *)makeSearchFieldWithFrame:(CGRect)frame placeholder:(NSString *)ph tag:(NSInteger)tag {
@@ -78,7 +127,11 @@ static UIColor *ColorHex(NSUInteger rgb) {
 - (void)buildLayout {
     CGFloat W = self.view.bounds.size.width;
     CGFloat H = self.view.bounds.size.height;
-    CGFloat stripW = 92.0;
+    CGFloat stripW = 94.0;
+
+    /* Hidden MPVolumeView for real system volume +/- */
+    self.hiddenVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-200, -200, 100, 30)];
+    [self.view addSubview:self.hiddenVolumeView];
 
     /* 1. LEFT VERTICAL STRIP */
     UIView *strip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, stripW, H)];
@@ -86,60 +139,88 @@ static UIColor *ColorHex(NSUInteger rgb) {
     strip.autoresizingMask = UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:strip];
 
-    self.clockLabel = [[UILabel alloc] initWithFrame:CGRectMake(4, 22, stripW - 8, 30)];
+    self.clockLabel = [[UILabel alloc] initWithFrame:CGRectMake(4, 18, stripW - 8, 30)];
     self.clockLabel.textColor = [UIColor whiteColor];
     self.clockLabel.font = [UIFont boldSystemFontOfSize:24];
     self.clockLabel.textAlignment = NSTextAlignmentCenter;
     self.clockLabel.text = @"--:--";
     [strip addSubview:self.clockLabel];
 
-    UIView *speedBox = [[UIView alloc] initWithFrame:CGRectMake(8, 68, stripW - 16, 74)];
-    speedBox.backgroundColor = ColorHex(0x0B101B);
-    speedBox.layer.cornerRadius = 14;
-    speedBox.layer.borderColor = ColorHex(0x1F2A3D).CGColor;
-    speedBox.layer.borderWidth = 1.0;
-    [strip addSubview:speedBox];
+    /* Speed + Limit + Trip Box */
+    self.speedBox = [[UIView alloc] initWithFrame:CGRectMake(7, 56, stripW - 14, 98)];
+    self.speedBox.backgroundColor = ColorHex(0x0B101B);
+    self.speedBox.layer.cornerRadius = 14;
+    self.speedBox.layer.borderColor = ColorHex(0x1F2A3D).CGColor;
+    self.speedBox.layer.borderWidth = 1.5;
+    UITapGestureRecognizer *limTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cycleSpeedLimit)];
+    [self.speedBox addGestureRecognizer:limTap];
+    [strip addSubview:self.speedBox];
 
-    self.speedLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 10, stripW - 16, 36)];
+    self.speedLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 6, stripW - 14, 38)];
     self.speedLabel.textColor = ColorHex(0x38BDF8);
-    self.speedLabel.font = [UIFont boldSystemFontOfSize:32];
+    self.speedLabel.font = [UIFont boldSystemFontOfSize:34];
     self.speedLabel.textAlignment = NSTextAlignmentCenter;
     self.speedLabel.text = @"0";
-    [speedBox addSubview:self.speedLabel];
+    [self.speedBox addSubview:self.speedLabel];
 
-    UILabel *unitLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 48, stripW - 16, 18)];
+    UILabel *unitLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 44, stripW - 14, 16)];
     unitLbl.textColor = ColorHex(0x94A3B8);
-    unitLbl.font = [UIFont boldSystemFontOfSize:11];
+    unitLbl.font = [UIFont boldSystemFontOfSize:10];
     unitLbl.textAlignment = NSTextAlignmentCenter;
     unitLbl.text = @"km/sa";
-    [speedBox addSubview:unitLbl];
+    [self.speedBox addSubview:unitLbl];
 
-    self.batteryLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 160, stripW - 12, 24)];
+    self.limitLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 62, stripW - 14, 15)];
+    self.limitLabel.textColor = ColorHex(0xFBBF24);
+    self.limitLabel.font = [UIFont boldSystemFontOfSize:10];
+    self.limitLabel.textAlignment = NSTextAlignmentCenter;
+    self.limitLabel.text = [NSString stringWithFormat:@"Limit: %ld", (long)self.speedLimit];
+    [self.speedBox addSubview:self.limitLabel];
+
+    self.tripLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 78, stripW - 14, 15)];
+    self.tripLabel.textColor = ColorHex(0x34D399);
+    self.tripLabel.font = [UIFont boldSystemFontOfSize:10];
+    self.tripLabel.textAlignment = NSTextAlignmentCenter;
+    self.tripLabel.text = @"K • 0.0 km";
+    [self.speedBox addSubview:self.tripLabel];
+
+    self.batteryLabel = [[UILabel alloc] initWithFrame:CGRectMake(4, 164, stripW - 8, 20)];
     self.batteryLabel.textColor = ColorHex(0x34D399);
-    self.batteryLabel.font = [UIFont boldSystemFontOfSize:13];
+    self.batteryLabel.font = [UIFont boldSystemFontOfSize:12];
     self.batteryLabel.textAlignment = NSTextAlignmentCenter;
     self.batteryLabel.text = @"Pil: --%";
     [strip addSubview:self.batteryLabel];
 
-    UILabel *wifiLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 198, stripW - 16, 32)];
-    wifiLbl.backgroundColor = ColorHex(0x161D2B);
-    wifiLbl.layer.cornerRadius = 10;
-    wifiLbl.clipsToBounds = YES;
-    wifiLbl.textColor = ColorHex(0x38BDF8);
-    wifiLbl.font = [UIFont boldSystemFontOfSize:11];
-    wifiLbl.textAlignment = NSTextAlignmentCenter;
-    wifiLbl.text = @"Wi-Fi";
-    [strip addSubview:wifiLbl];
+    UIButton *wifiBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    wifiBtn.frame = CGRectMake(8, 192, stripW - 16, 32);
+    wifiBtn.backgroundColor = ColorHex(0x161D2B);
+    wifiBtn.layer.cornerRadius = 10;
+    [wifiBtn setTitle:@"Wi-Fi / IP" forState:UIControlStateNormal];
+    [wifiBtn setTitleColor:ColorHex(0x38BDF8) forState:UIControlStateNormal];
+    wifiBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    [wifiBtn addTarget:self action:@selector(showIPPopup) forControlEvents:UIControlEventTouchUpInside];
+    [strip addSubview:wifiBtn];
 
-    UILabel *btLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 238, stripW - 16, 32)];
-    btLbl.backgroundColor = ColorHex(0x161D2B);
-    btLbl.layer.cornerRadius = 10;
-    btLbl.clipsToBounds = YES;
-    btLbl.textColor = ColorHex(0x38BDF8);
-    btLbl.font = [UIFont boldSystemFontOfSize:11];
-    btLbl.textAlignment = NSTextAlignmentCenter;
-    btLbl.text = @"Bluetooth";
-    [strip addSubview:btLbl];
+    /* Volume + / - Controls on Left Strip */
+    UIButton *volUp = [UIButton buttonWithType:UIButtonTypeSystem];
+    volUp.frame = CGRectMake(8, 240, stripW - 16, 40);
+    volUp.backgroundColor = ColorHex(0x1A2334);
+    volUp.layer.cornerRadius = 12;
+    [volUp setTitle:@"Ses +" forState:UIControlStateNormal];
+    [volUp setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    volUp.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [volUp addTarget:self action:@selector(volumeUp) forControlEvents:UIControlEventTouchUpInside];
+    [strip addSubview:volUp];
+
+    UIButton *volDn = [UIButton buttonWithType:UIButtonTypeSystem];
+    volDn.frame = CGRectMake(8, 288, stripW - 16, 40);
+    volDn.backgroundColor = ColorHex(0x1A2334);
+    volDn.layer.cornerRadius = 12;
+    [volDn setTitle:@"Ses -" forState:UIControlStateNormal];
+    [volDn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    volDn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [volDn addTarget:self action:@selector(volumeDown) forControlEvents:UIControlEventTouchUpInside];
+    [strip addSubview:volDn];
 
     UIButton *dimBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     dimBtn.frame = CGRectMake(8, H - 134, stripW - 16, 38);
@@ -152,7 +233,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [strip addSubview:dimBtn];
 
     UIButton *gridBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    gridBtn.frame = CGRectMake(14, H - 82, 64, 64);
+    gridBtn.frame = CGRectMake(15, H - 82, 64, 64);
     gridBtn.backgroundColor = ColorHex(0x2563EB);
     gridBtn.layer.cornerRadius = 18;
     [gridBtn setTitle:@"⊞" forState:UIControlStateNormal];
@@ -183,9 +264,8 @@ static UIColor *ColorHex(NSUInteger rgb) {
     }
     [mapCard addSubview:self.mapWebView];
 
-    /* Google Maps Search Bar */
     self.mapSearchField = [self makeSearchFieldWithFrame:CGRectMake(12, 12, rightW - 104, 40)
-                                             placeholder:@"Nereye gidelim? (Klavyeden sesli söyle)"
+                                             placeholder:@"Nereye gidelim? (Sesli veya yazılı)"
                                                      tag:1];
     [mapCard addSubview:self.mapSearchField];
 
@@ -199,38 +279,15 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [goBtn addTarget:self action:@selector(searchGoogleMaps) forControlEvents:UIControlEventTouchUpInside];
     [mapCard addSubview:goBtn];
 
-    /* Quick Map Shortcuts at bottom of Map Card */
-    UIButton *gasBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    gasBtn.frame = CGRectMake(12, topH - 46, 110, 34);
-    gasBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.88];
-    gasBtn.layer.cornerRadius = 10;
-    [gasBtn setTitle:@"Benzinlik" forState:UIControlStateNormal];
-    [gasBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    gasBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    [gasBtn addTarget:self action:@selector(searchGasStation) forControlEvents:UIControlEventTouchUpInside];
-    [mapCard addSubview:gasBtn];
+    /* 1-Tap Driving Shortcuts: Ev | Benzinlik | Market | Tema */
+    CGFloat sY = topH - 46;
+    [mapCard addSubview:[self makeMapShortcut:@"Ev" frame:CGRectMake(12, sY, 72, 34) bg:ColorHex(0x059669) action:@selector(goHome)]];
+    [mapCard addSubview:[self makeMapShortcut:@"Benzinlik" frame:CGRectMake(90, sY, 96, 34) bg:[UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.9] action:@selector(searchGasStation)]];
+    [mapCard addSubview:[self makeMapShortcut:@"Market" frame:CGRectMake(192, sY, 84, 34) bg:[UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.9] action:@selector(searchMarket)]];
+    [mapCard addSubview:[self makeMapShortcut:@"Maps" frame:CGRectMake(282, sY, 76, 34) bg:ColorHex(0x1D4ED8) action:@selector(openGoogleMaps)]];
+    [mapCard addSubview:[self makeMapShortcut:@"Tema" frame:CGRectMake(rightW - 82, sY, 70, 34) bg:[UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.9] action:@selector(toggleMapStyle)]];
 
-    UIButton *gmapsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    gmapsBtn.frame = CGRectMake(130, topH - 46, 130, 34);
-    gmapsBtn.backgroundColor = ColorHex(0x1D4ED8);
-    gmapsBtn.layer.cornerRadius = 10;
-    [gmapsBtn setTitle:@"Google Maps Aç" forState:UIControlStateNormal];
-    [gmapsBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    gmapsBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    [gmapsBtn addTarget:self action:@selector(openGoogleMaps) forControlEvents:UIControlEventTouchUpInside];
-    [mapCard addSubview:gmapsBtn];
-
-    UIButton *styleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    styleBtn.frame = CGRectMake(rightW - 88, topH - 46, 76, 34);
-    styleBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.88];
-    styleBtn.layer.cornerRadius = 10;
-    [styleBtn setTitle:@"Tema" forState:UIControlStateNormal];
-    [styleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    styleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    [styleBtn addTarget:self action:@selector(toggleMapStyle) forControlEvents:UIControlEventTouchUpInside];
-    [mapCard addSubview:styleBtn];
-
-    /* BOTTOM SWIPEABLE CARD (YOUTUBE <-> VLC) */
+    /* BOTTOM SWIPEABLE CARD */
     UIView *mediaCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, botY, rightW, botH)];
     mediaCard.backgroundColor = ColorHex(0x131926);
     mediaCard.layer.cornerRadius = 20;
@@ -267,7 +324,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     self.mediaScrollView.contentSize = CGSizeMake(rightW * 2, scrollH);
     [mediaCard addSubview:self.mediaScrollView];
 
-    /* Slide 0: YouTube Search + Cover + Media Controls */
+    /* Slide 0: YouTube */
     UIView *ytSlide = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rightW, scrollH)];
     [self.mediaScrollView addSubview:ytSlide];
 
@@ -286,27 +343,27 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [ytGo addTarget:self action:@selector(searchYouTube) forControlEvents:UIControlEventTouchUpInside];
     [ytSlide addSubview:ytGo];
 
-    self.ytCoverView = [[UIImageView alloc] initWithFrame:CGRectMake(14, 54, 110, 110)];
+    self.ytCoverView = [[UIImageView alloc] initWithFrame:CGRectMake(14, 54, 108, 108)];
     self.ytCoverView.backgroundColor = ColorHex(0x991B1B);
     self.ytCoverView.layer.cornerRadius = 16;
     self.ytCoverView.clipsToBounds = YES;
     self.ytCoverView.contentMode = UIViewContentModeScaleAspectFill;
     [ytSlide addSubview:self.ytCoverView];
 
-    self.ytTrackLabel = [[UILabel alloc] initWithFrame:CGRectMake(138, 60, rightW - 152, 28)];
+    self.ytTrackLabel = [[UILabel alloc] initWithFrame:CGRectMake(136, 58, rightW - 150, 28)];
     self.ytTrackLabel.textColor = [UIColor whiteColor];
     self.ytTrackLabel.font = [UIFont boldSystemFontOfSize:20];
     self.ytTrackLabel.text = @"YouTube Hazır";
     [ytSlide addSubview:self.ytTrackLabel];
 
-    self.ytArtistLabel = [[UILabel alloc] initWithFrame:CGRectMake(138, 90, rightW - 152, 20)];
+    self.ytArtistLabel = [[UILabel alloc] initWithFrame:CGRectMake(136, 88, rightW - 150, 20)];
     self.ytArtistLabel.textColor = ColorHex(0x94A3B8);
     self.ytArtistLabel.font = [UIFont systemFontOfSize:13];
-    self.ytArtistLabel.text = @"Yukarıdan şarkı arat veya YouTube'u aç";
+    self.ytArtistLabel.text = @"Şarkı ara veya YouTube'u aç";
     [ytSlide addSubview:self.ytArtistLabel];
 
     UIButton *openYT = [UIButton buttonWithType:UIButtonTypeSystem];
-    openYT.frame = CGRectMake(138, 122, 165, 36);
+    openYT.frame = CGRectMake(136, 120, 155, 36);
     openYT.backgroundColor = ColorHex(0x1E293B);
     openYT.layer.cornerRadius = 10;
     [openYT setTitle:@"YouTube'u Aç" forState:UIControlStateNormal];
@@ -315,13 +372,13 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [openYT addTarget:self action:@selector(openYouTube) forControlEvents:UIControlEventTouchUpInside];
     [ytSlide addSubview:openYT];
 
-    [self addPlaybackControlsToView:ytSlide width:rightW y:(scrollH - 60) accent:ColorHex(0xDC2626)];
+    [self addPlaybackControlsToView:ytSlide width:rightW y:(scrollH - 58) accent:ColorHex(0xDC2626)];
 
-    /* Slide 1: VLC Offline Media */
+    /* Slide 1: VLC */
     UIView *vlcSlide = [[UIView alloc] initWithFrame:CGRectMake(rightW, 0, rightW, scrollH)];
     [self.mediaScrollView addSubview:vlcSlide];
 
-    UIView *vlcCover = [[UIView alloc] initWithFrame:CGRectMake(16, 20, 124, 124)];
+    UIView *vlcCover = [[UIView alloc] initWithFrame:CGRectMake(16, 20, 120, 120)];
     vlcCover.backgroundColor = ColorHex(0xEA580C);
     vlcCover.layer.cornerRadius = 18;
     UILabel *vlcIcon = [[UILabel alloc] initWithFrame:vlcCover.bounds];
@@ -332,20 +389,20 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [vlcCover addSubview:vlcIcon];
     [vlcSlide addSubview:vlcCover];
 
-    UILabel *vlcTitle = [[UILabel alloc] initWithFrame:CGRectMake(156, 26, rightW - 170, 28)];
+    UILabel *vlcTitle = [[UILabel alloc] initWithFrame:CGRectMake(152, 26, rightW - 166, 28)];
     vlcTitle.textColor = [UIColor whiteColor];
     vlcTitle.font = [UIFont boldSystemFontOfSize:21];
     vlcTitle.text = @"VLC & Yerel Müzik";
     [vlcSlide addSubview:vlcTitle];
 
-    UILabel *vlcSub = [[UILabel alloc] initWithFrame:CGRectMake(156, 58, rightW - 170, 20)];
+    UILabel *vlcSub = [[UILabel alloc] initWithFrame:CGRectMake(152, 58, rightW - 166, 20)];
     vlcSub.textColor = ColorHex(0x94A3B8);
     vlcSub.font = [UIFont systemFontOfSize:13];
     vlcSub.text = @"64 GB Çevrimdışı MP3 / Video";
     [vlcSlide addSubview:vlcSub];
 
     UIButton *openVLC = [UIButton buttonWithType:UIButtonTypeSystem];
-    openVLC.frame = CGRectMake(156, 94, 150, 38);
+    openVLC.frame = CGRectMake(152, 92, 150, 38);
     openVLC.backgroundColor = ColorHex(0xEA580C);
     openVLC.layer.cornerRadius = 10;
     [openVLC setTitle:@"VLC'yi Aç" forState:UIControlStateNormal];
@@ -354,7 +411,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [openVLC addTarget:self action:@selector(openVLC) forControlEvents:UIControlEventTouchUpInside];
     [vlcSlide addSubview:openVLC];
 
-    [self addPlaybackControlsToView:vlcSlide width:rightW y:(scrollH - 60) accent:ColorHex(0xEA580C)];
+    [self addPlaybackControlsToView:vlcSlide width:rightW y:(scrollH - 58) accent:ColorHex(0xEA580C)];
 
     self.pageControl = [[UIPageControl alloc] initWithFrame:CGRectMake(0, botH - 24, rightW, 18)];
     self.pageControl.numberOfPages = 2;
@@ -367,32 +424,64 @@ static UIColor *ColorHex(NSUInteger rgb) {
     self.drawerOverlay.hidden = YES;
     [self.view addSubview:self.drawerOverlay];
 
-    NSArray *titles = @[@"Google Maps", @"YouTube", @"VLC Player", @"Apple Müzik", @"Kapat"];
-    SEL actions[5] = {@selector(openGoogleMaps), @selector(openYouTube), @selector(openVLC), @selector(openMusic), @selector(toggleDrawer)};
+    NSArray *titles = @[@"Google Maps", @"YouTube", @"VLC Player", @"Apple Müzik", @"Ev Adresini Ayarla", @"Kapat"];
+    SEL actions[6] = {@selector(openGoogleMaps), @selector(openYouTube), @selector(openVLC), @selector(openMusic), @selector(editHomeAddress), @selector(toggleDrawer)};
     CGFloat btnW = (W - stripW - 60) / 2.0;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         int col = i % 2;
         int row = i / 2;
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.frame = CGRectMake(20 + col * (btnW + 20), 60 + row * 100, btnW, 80);
-        b.backgroundColor = (i == 4) ? ColorHex(0x2563EB) : ColorHex(0x141B29);
+        b.backgroundColor = (i == 5) ? ColorHex(0x2563EB) : ColorHex(0x141B29);
         b.layer.cornerRadius = 18;
         [b setTitle:titles[i] forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:17];
         [b addTarget:self action:actions[i] forControlEvents:UIControlEventTouchUpInside];
         [self.drawerOverlay addSubview:b];
     }
+
+    /* 4. ANDROID CARPLAY NOTIFICATION BANNER */
+    self.notifBanner = [[UIView alloc] initWithFrame:CGRectMake(rightX + 10, -110, rightW - 20, 82)];
+    self.notifBanner.backgroundColor = [UIColor colorWithRed:0.09 green:0.13 blue:0.22 alpha:0.96];
+    self.notifBanner.layer.cornerRadius = 18;
+    self.notifBanner.layer.borderColor = ColorHex(0x38BDF8).CGColor;
+    self.notifBanner.layer.borderWidth = 1.5;
+    UITapGestureRecognizer *hideNotif = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(hideNotifBanner)];
+    [self.notifBanner addGestureRecognizer:hideNotif];
+    [self.view addSubview:self.notifBanner];
+
+    self.notifTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, rightW - 52, 24)];
+    self.notifTitleLabel.textColor = ColorHex(0x38BDF8);
+    self.notifTitleLabel.font = [UIFont boldSystemFontOfSize:15];
+    [self.notifBanner addSubview:self.notifTitleLabel];
+
+    self.notifBodyLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, rightW - 52, 34)];
+    self.notifBodyLabel.textColor = [UIColor whiteColor];
+    self.notifBodyLabel.font = [UIFont systemFontOfSize:14];
+    self.notifBodyLabel.numberOfLines = 2;
+    [self.notifBanner addSubview:self.notifBodyLabel];
+}
+
+- (UIButton *)makeMapShortcut:(NSString *)title frame:(CGRect)f bg:(UIColor *)bg action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = f;
+    b.backgroundColor = bg;
+    b.layer.cornerRadius = 10;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
 }
 
 - (void)addPlaybackControlsToView:(UIView *)parent width:(CGFloat)w y:(CGFloat)y accent:(UIColor *)accent {
-    CGFloat pad = 14.0;
-    CGFloat gap = 10.0;
+    CGFloat pad = 14.0, gap = 10.0;
     CGFloat sideW = (w - pad * 2 - gap * 2) * 0.28;
     CGFloat playW = (w - pad * 2 - gap * 2) * 0.44;
 
     UIButton *prev = [UIButton buttonWithType:UIButtonTypeSystem];
-    prev.frame = CGRectMake(pad, y, sideW, 50);
+    prev.frame = CGRectMake(pad, y, sideW, 48);
     prev.backgroundColor = ColorHex(0x1A2232);
     prev.layer.cornerRadius = 13;
     [prev setTitle:@"◄◄" forState:UIControlStateNormal];
@@ -402,7 +491,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [parent addSubview:prev];
 
     UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
-    play.frame = CGRectMake(pad + sideW + gap, y, playW, 50);
+    play.frame = CGRectMake(pad + sideW + gap, y, playW, 48);
     play.backgroundColor = accent;
     play.layer.cornerRadius = 13;
     [play setTitle:@"OYNAT / DURAKLAT" forState:UIControlStateNormal];
@@ -412,7 +501,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [parent addSubview:play];
 
     UIButton *next = [UIButton buttonWithType:UIButtonTypeSystem];
-    next.frame = CGRectMake(pad + sideW + gap + playW + gap, y, sideW, 50);
+    next.frame = CGRectMake(pad + sideW + gap + playW + gap, y, sideW, 48);
     next.backgroundColor = ColorHex(0x1A2232);
     next.layer.cornerRadius = 13;
     [next setTitle:@"►►" forState:UIControlStateNormal];
@@ -422,7 +511,61 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [parent addSubview:next];
 }
 
-/* Search Actions -> Direct Google Maps & YouTube Launch */
+/* Volume Controls */
+- (UISlider *)systemVolumeSlider {
+    for (UIView *v in self.hiddenVolumeView.subviews) {
+        if ([v isKindOfClass:[UISlider class]]) return (UISlider *)v;
+    }
+    return nil;
+}
+- (void)volumeUp {
+    UISlider *s = [self systemVolumeSlider];
+    if (s) s.value = MIN(1.0f, s.value + 0.1f);
+}
+- (void)volumeDown {
+    UISlider *s = [self systemVolumeSlider];
+    if (s) s.value = MAX(0.0f, s.value - 0.1f);
+}
+
+/* Speed Limit & Home Address */
+- (void)cycleSpeedLimit {
+    if (self.speedLimit == 50) self.speedLimit = 70;
+    else if (self.speedLimit == 70) self.speedLimit = 90;
+    else if (self.speedLimit == 90) self.speedLimit = 110;
+    else if (self.speedLimit == 110) self.speedLimit = 0;
+    else self.speedLimit = 50;
+    [[NSUserDefaults standardUserDefaults] setInteger:self.speedLimit forKey:@"arac_speed_limit"];
+    self.limitLabel.text = (self.speedLimit > 0) ? [NSString stringWithFormat:@"Limit: %ld", (long)self.speedLimit] : @"Limit: Yok";
+}
+
+- (void)goHome {
+    NSString *home = [[NSUserDefaults standardUserDefaults] stringForKey:@"arac_home_addr"];
+    if (!home || home.length == 0) {
+        [self editHomeAddress];
+        return;
+    }
+    NSString *enc = [home stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    [self openScheme:[NSString stringWithFormat:@"comgooglemaps://?daddr=%@&directionsmode=driving", enc]];
+}
+
+- (void)editHomeAddress {
+    self.drawerOverlay.hidden = YES;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ev Adresi"
+                                                                message:@"Tek tıkla rota için ev adresinizi veya mahallenizi yazın:"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Örn: Selçuklu, Konya";
+        tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"arac_home_addr"];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"İptal" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Kaydet" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *txt = ac.textFields.firstObject.text;
+        [[NSUserDefaults standardUserDefaults] setObject:txt forKey:@"arac_home_addr"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+/* Search Actions */
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     [textField resignFirstResponder];
     if (textField.tag == 1) [self searchGoogleMaps];
@@ -433,29 +576,115 @@ static UIColor *ColorHex(NSUInteger rgb) {
 - (void)searchGoogleMaps {
     [self.view endEditing:YES];
     NSString *q = [self.mapSearchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (q.length == 0) {
-        [self openGoogleMaps];
-        return;
-    }
+    if (q.length == 0) { [self openGoogleMaps]; return; }
     NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-    NSString *urlStr = [NSString stringWithFormat:@"comgooglemaps://?daddr=%@&directionsmode=driving", enc];
-    [self openScheme:urlStr];
+    [self openScheme:[NSString stringWithFormat:@"comgooglemaps://?daddr=%@&directionsmode=driving", enc]];
 }
-
-- (void)searchGasStation {
-    [self openScheme:@"comgooglemaps://?q=benzin+istasyonu"];
-}
+- (void)searchGasStation { [self openScheme:@"comgooglemaps://?q=benzin+istasyonu"]; }
+- (void)searchMarket { [self openScheme:@"comgooglemaps://?q=market"]; }
 
 - (void)searchYouTube {
     [self.view endEditing:YES];
     NSString *q = [self.ytSearchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (q.length == 0) {
-        [self openYouTube];
-        return;
-    }
+    if (q.length == 0) { [self openYouTube]; return; }
+    [UIPasteboard generalPasteboard].string = q;
     NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-    NSString *urlStr = [NSString stringWithFormat:@"youtube://www.youtube.com/results?search_query=%@", enc];
-    [self openScheme:urlStr];
+    [self openScheme:[NSString stringWithFormat:@"youtube://results?search_query=%@", enc]];
+}
+
+/* Android Local Notification Receiver (HTTP Port 8787) */
+- (NSString *)getWifiIPAddress {
+    NSString *addr = @"Bağlı Değil";
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) == 0) {
+        struct ifaddrs *temp = interfaces;
+        while (temp != NULL) {
+            if (temp->ifa_addr && temp->ifa_addr->sa_family == AF_INET) {
+                if ([[NSString stringWithUTF8String:temp->ifa_name] isEqualToString:@"en0"]) {
+                    addr = [NSString stringWithUTF8String:inet_ntoa(((struct sockaddr_in *)temp->ifa_addr)->sin_addr)];
+                }
+            }
+            temp = temp->ifa_next;
+        }
+    }
+    freeifaddrs(interfaces);
+    return addr;
+}
+
+- (void)showIPPopup {
+    NSString *ip = [self getWifiIPAddress];
+    NSString *msg = [NSString stringWithFormat:@"Android MacroDroid bildirim adresi:\nhttp://%@:8787/notify?title=BASLIK&text=MESAJ", ip];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Android Bildirim Köprüsü" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Tamam" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)startAndroidNotificationServer {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+        int sock = socket(AF_INET, SOCK_STREAM, 0);
+        if (sock < 0) return;
+        int opt = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = INADDR_ANY;
+        addr.sin_port = htons(8787);
+        if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(sock); return; }
+        listen(sock, 5);
+        while (1) {
+            int client = accept(sock, NULL, NULL);
+            if (client < 0) continue;
+            char buf[2048];
+            ssize_t n = read(client, buf, sizeof(buf) - 1);
+            if (n > 0) {
+                buf[n] = '\0';
+                NSString *req = [NSString stringWithUTF8String:buf];
+                NSArray *lines = [req componentsSeparatedByString:@"\r\n"];
+                if (lines.count > 0) {
+                    NSArray *parts = [lines[0] componentsSeparatedByString:@" "];
+                    if (parts.count > 1) {
+                        NSString *path = parts[1];
+                        NSURLComponents *comps = [NSURLComponents componentsWithString:[@"http://localhost" stringByAppendingString:path]];
+                        NSString *t = @"Android Bildirimi";
+                        NSString *m = @"";
+                        for (NSURLQueryItem *qi in comps.queryItems) {
+                            if ([qi.name isEqualToString:@"title"] && qi.value.length > 0) t = qi.value;
+                            if ([qi.name isEqualToString:@"text"] && qi.value.length > 0) m = qi.value;
+                        }
+                        if (m.length > 0 || ![t isEqualToString:@"Android Bildirimi"]) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [self showNotifWithTitle:t body:m];
+                            });
+                        }
+                    }
+                }
+            }
+            const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
+            write(client, resp, strlen(resp));
+            close(client);
+        }
+    });
+}
+
+- (void)showNotifWithTitle:(NSString *)title body:(NSString *)body {
+    self.notifTitleLabel.text = title;
+    self.notifBodyLabel.text = body;
+    [UIView animateWithDuration:0.3 animations:^{
+        CGRect f = self.notifBanner.frame;
+        f.origin.y = 18;
+        self.notifBanner.frame = f;
+    }];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNotifBanner) object:nil];
+    [self performSelector:@selector(hideNotifBanner) withObject:nil afterDelay:7.0];
+}
+
+- (void)hideNotifBanner {
+    [UIView animateWithDuration:0.3 animations:^{
+        CGRect f = self.notifBanner.frame;
+        f.origin.y = -110;
+        self.notifBanner.frame = f;
+    }];
 }
 
 /* Timers & GPS */
@@ -469,9 +698,7 @@ static UIColor *ColorHex(NSUInteger rgb) {
     df.dateFormat = @"HH:mm";
     self.clockLabel.text = [df stringFromDate:[NSDate date]];
     float bat = [[UIDevice currentDevice] batteryLevel];
-    if (bat >= 0) {
-        self.batteryLabel.text = [NSString stringWithFormat:@"Pil: %d%%", (int)(bat * 100)];
-    }
+    if (bat >= 0) self.batteryLabel.text = [NSString stringWithFormat:@"Pil: %d%%", (int)(bat * 100)];
 }
 
 - (void)startGPS {
@@ -484,11 +711,32 @@ static UIColor *ColorHex(NSUInteger rgb) {
     [self.locationManager startUpdatingLocation];
 }
 
+- (NSString *)dirFromCourse:(double)deg {
+    if (deg < 0) return @"K";
+    NSArray *dirs = @[@"K", @"KD", @"D", @"GD", @"G", @"GB", @"B", @"KB"];
+    NSInteger idx = ((NSInteger)llround(deg / 45.0)) % 8;
+    return dirs[idx];
+}
+
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray *)locations {
     CLLocation *loc = [locations lastObject];
     if (!loc) return;
+    if (self.lastLocation) {
+        double d = [loc distanceFromLocation:self.lastLocation];
+        if (d > 5.0 && d < 500.0) self.tripKm += (d / 1000.0);
+    }
+    self.lastLocation = loc;
+
     double kmh = loc.speed > 0 ? (loc.speed * 3.6) : 0;
-    self.speedLabel.text = [NSString stringWithFormat:@"%d", (int)round(kmh)];
+    NSInteger sp = (NSInteger)llround(kmh);
+    self.speedLabel.text = [NSString stringWithFormat:@"%ld", (long)sp];
+    self.tripLabel.text = [NSString stringWithFormat:@"%@ • %.1f km", [self dirFromCourse:loc.course], self.tripKm];
+
+    BOOL over = (self.speedLimit > 0 && sp > self.speedLimit);
+    self.speedBox.backgroundColor = over ? ColorHex(0x7F1D1D) : ColorHex(0x0B101B);
+    self.speedBox.layer.borderColor = over ? ColorHex(0xEF4444).CGColor : ColorHex(0x1F2A3D).CGColor;
+    self.speedLabel.textColor = over ? [UIColor whiteColor] : ColorHex(0x38BDF8);
+
     NSString *js = [NSString stringWithFormat:@"window.updateCarLocation(%f, %f);", loc.coordinate.latitude, loc.coordinate.longitude];
     [self.mapWebView stringByEvaluatingJavaScriptFromString:js];
 }
@@ -500,10 +748,9 @@ static UIColor *ColorHex(NSUInteger rgb) {
         self.ytTrackLabel.text = item.title ?: @"Çalan Parça";
         self.ytArtistLabel.text = item.artist ?: @"Medya";
         MPMediaItemArtwork *art = item.artwork;
-        if (art) self.ytCoverView.image = [art imageWithSize:CGSizeMake(110, 110)];
+        if (art) self.ytCoverView.image = [art imageWithSize:CGSizeMake(108, 108)];
     }
 }
-
 - (void)mediaTogglePlay {
     MPMusicPlayerController *p = [MPMusicPlayerController systemMusicPlayer];
     if (p.playbackState == MPMusicPlaybackStatePlaying) [p pause];
@@ -518,7 +765,6 @@ static UIColor *ColorHex(NSUInteger rgb) {
 }
 - (void)toggleMapStyle { [self.mapWebView stringByEvaluatingJavaScriptFromString:@"window.toggleMapTheme();"]; }
 - (void)toggleDrawer { self.drawerOverlay.hidden = !self.drawerOverlay.hidden; }
-
 - (void)selectYouTubeSlide { [self.mediaScrollView setContentOffset:CGPointZero animated:YES]; }
 - (void)selectVLCSlide { [self.mediaScrollView setContentOffset:CGPointMake(self.mediaScrollView.bounds.size.width, 0) animated:YES]; }
 

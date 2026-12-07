@@ -26,12 +26,13 @@ jobs:
 
       - name: Compile 32-bit Native App (.deb & .ipa)
         run: |
+          sed -i 's/_objc_msgSend,/_objc_msgSend, _objc_msgSend_stret,/g' "$THEOS/sdks/iPhoneOS10.3.sdk/usr/lib/libobjc.A.tbd"
           make package FINALPACKAGE=1 TARGET=iphone:clang:10.3:9.0
           APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)
           mkdir -p Payload
           cp -r "$APP_DIR" Payload/
           zip -r AracDikeyOS.ipa Payload
-
+          
       - name: Upload .ipa and .deb Artifacts
         uses: actions/upload-artifact@v4
         with:

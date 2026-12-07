@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      THEOS: /home/runner/theos
     steps:
       - uses: actions/checkout@v4
 
@@ -14,14 +16,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bash curl sudo git zip fakeroot build-essential xz-utils
-          yes | bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" <<< "" || true
+          if [ ! -f "$THEOS/makefiles/common.mk" ]; then
+            git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          fi
           curl -fsSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
-          mkdir -p ~/theos/sdks
-          cp -r /tmp/sdks-master/iPhoneOS9.3.sdk ~/theos/sdks/
+          mkdir -p "$THEOS/sdks"
+          cp -r /tmp/sdks-master/iPhoneOS9.3.sdk "$THEOS/sdks/"
 
       - name: Compile 32-bit Native App (.deb & .ipa)
-        env:
-          THEOS: /home/runner/theos
         run: |
           make package FINALPACKAGE=1
           APP_DIR=$(find .theos/obj -maxdepth 3 -name "AracDikeyOS.app" -type d | head -n 1)
